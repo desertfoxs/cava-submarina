@@ -1,0 +1,10 @@
+{
+  "name": "Cava Submarina — Gestión de Inventario e Inmersión",
+  "short_name": "Cava Submarina",
+  "description": "PWA Offline-First para trazabilidad y checklist visual de inmersión de lotes de vino submarinos (SDD v1.1).",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#EEF2F6",
+  "theme_color": "#0C2D48",
+  "orientation": "any"
+}

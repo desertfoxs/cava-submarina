@@ -1,0 +1,26 @@
+services:
+  postgres:
+    image: postgres:16-alpine
+    container_name: cava_submarina_pg
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: cava_admin
+      POSTGRES_PASSWORD: cava_secret_2026
+      POSTGRES_DB: cava_submarina
+    ports:
+      - "5432:5432"
+    volumes:
+      - cava_pg_data:/var/lib/postgresql/data
+      - ./db/migrations/001_initial_schema.sql:/docker-entrypoint-initdb.d/01_initial_schema.sql:ro
+      - ./db/migrations/002_immutability_and_audit.sql:/docker-entrypoint-initdb.d/02_immutability_and_audit.sql:ro
+      - ./db/migrations/003_auth_and_users.sql:/docker-entrypoint-initdb.d/03_auth_and_users.sql:ro
+      - ./db/migrations/004_rack_soft_delete.sql:/docker-entrypoint-initdb.d/04_rack_soft_delete.sql:ro
+      - ./db/seeds/001_seed_data.sql:/docker-entrypoint-initdb.d/05_seed_data.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U cava_admin -d cava_submarina"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  cava_pg_data:
