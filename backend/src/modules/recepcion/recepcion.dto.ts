@@ -129,4 +129,13 @@ export class TransitionUnidadEstadoDto {
   @IsOptional()
   @IsString()
   detalle?: string;
+
+  @ApiPropertyOptional({
+    example: 1,
+    description: "Versión esperada de la unidad para control de concurrencia optimista (OCC)",
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expected_version?: number;
 }

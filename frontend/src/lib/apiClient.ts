@@ -21,6 +21,30 @@ export class ApiUnauthorizedError extends Error {
   }
 }
 
+export class ApiOptimisticConflictError extends Error {
+  readonly expectedVersion?: number;
+  readonly currentVersion?: number;
+  readonly entity?: string;
+  readonly entityId?: string;
+
+  constructor(
+    message: string,
+    details?: {
+      expected_version?: number;
+      current_version?: number;
+      entity?: string;
+      entity_id?: string;
+    }
+  ) {
+    super(message);
+    this.name = "ApiOptimisticConflictError";
+    this.expectedVersion = details?.expected_version;
+    this.currentVersion = details?.current_version;
+    this.entity = details?.entity;
+    this.entityId = details?.entity_id;
+  }
+}
+
 export function setApiAuthToken(token: string | null): void {
   currentAuthToken = token;
 }
@@ -33,11 +57,40 @@ export function isRemoteApiConfigured(): boolean {
   return API_BASE_URL.length > 0;
 }
 
-function buildHeaders(includeJson = true): Record<string, string> {
+function buildHeaders(includeJson = true, expectedVersion?: number): Record<string, string> {
   const headers: Record<string, string> = {};
   if (includeJson) headers["Content-Type"] = "application/json";
   if (currentAuthToken) headers["Authorization"] = `Bearer ${currentAuthToken}`;
+  if (expectedVersion !== undefined) headers["If-Match"] = `"${expectedVersion}"`;
   return headers;
+}
+
+async function throwIfConflictOrError(res: Response, fallback: string): Promise<void> {
+  if (res.status === 401) throw new ApiUnauthorizedError();
+  if (res.status === 409) {
+    try {
+      const body = (await res.json()) as {
+        code?: string;
+        message?: string;
+        expected_version?: number;
+        current_version?: number;
+        entity?: string;
+        entity_id?: string;
+      };
+      if (body.code === "OPTIMISTIC_LOCK_CONFLICT") {
+        throw new ApiOptimisticConflictError(
+          body.message ?? "Conflicto de concurrencia optimista: el registro fue modificado por otro operario.",
+          body
+        );
+      }
+      throw new Error(body.message ?? fallback);
+    } catch (err) {
+      if (err instanceof ApiOptimisticConflictError || err instanceof Error) throw err;
+    }
+  }
+  if (!res.ok) {
+    throw new Error(await parseErrorMessage(res, fallback));
+  }
 }
 
 async function parseErrorMessage(res: Response, fallback: string): Promise<string> {
@@ -182,6 +235,7 @@ export async function syncPendingOperationsWithApi(
       rack_id: op.payload?.rack_id ?? op.entidad_id,
       unidad_id: op.payload?.unidad_id,
       meses_crianza: op.payload?.meses_crianza,
+      expected_rack_version: op.payload?.expected_rack_version,
     },
   }));
 
@@ -223,61 +277,64 @@ export async function postExtractRackApi(
   operarioId: string,
   tipoExtraccion: TipoExtraccion,
   estadoDestinoRack: "DISPONIBLE" | "EN_MANTENIMIENTO",
-  resultadosUnidades: ExtractionUnitResult[]
+  resultadosUnidades: ExtractionUnitResult[],
+  expectedVersion?: number
 ): Promise<void> {
   if (!API_BASE_URL) return;
   const res = await fetch(`${API_BASE_URL}/api/v1/cava/racks/${rackId}/extraer`, {
     method: "POST",
-    headers: buildHeaders(true),
+    headers: buildHeaders(true, expectedVersion),
     body: JSON.stringify({
       operario_id: operarioId,
       tipo_extraccion: tipoExtraccion,
       estado_destino_rack: estadoDestinoRack,
+      expected_version: expectedVersion,
       resultados_unidades: resultadosUnidades,
     }),
   });
-  if (res.status === 401) throw new ApiUnauthorizedError();
-  if (!res.ok) throw new Error(`Error HTTP ${res.status} al registrar extracción en servidor.`);
+  await throwIfConflictOrError(res, `Error HTTP ${res.status} al registrar extracción en servidor.`);
 }
 
 export async function patchUnidadEstadoApi(
   unidadId: string,
   estado: EstadoUnidadStock,
   operarioId: string,
-  detalle?: string
+  detalle?: string,
+  expectedVersion?: number
 ): Promise<void> {
   if (!API_BASE_URL) return;
   const res = await fetch(`${API_BASE_URL}/api/v1/unidades/${unidadId}/estado`, {
     method: "PATCH",
-    headers: buildHeaders(true),
+    headers: buildHeaders(true, expectedVersion),
     body: JSON.stringify({
       estado,
       operario_id: operarioId,
       detalle,
+      expected_version: expectedVersion,
     }),
   });
-  if (res.status === 401) throw new ApiUnauthorizedError();
-  if (!res.ok) throw new Error(`Error HTTP ${res.status} al actualizar estado de unidad.`);
+  await throwIfConflictOrError(res, `Error HTTP ${res.status} al actualizar estado de unidad.`);
 }
 
 export async function patchRackEstadoApi(
   rackId: string,
   estado: "DISPONIBLE" | "EN_MANTENIMIENTO",
   operarioId: string,
-  detalle?: string
+  detalle?: string,
+  expectedVersion?: number
 ): Promise<void> {
   if (!API_BASE_URL) return;
   const res = await fetch(`${API_BASE_URL}/api/v1/racks/${rackId}/estado`, {
     method: "PATCH",
-    headers: buildHeaders(true),
+    headers: buildHeaders(true, expectedVersion),
     body: JSON.stringify({
       estado,
       operario_id: operarioId,
       detalle,
+      expected_version: expectedVersion,
     }),
   });
-  if (res.status === 401) throw new ApiUnauthorizedError();
-  if (!res.ok) throw new Error(`Error HTTP ${res.status} al actualizar estado del rack.`);
+  await throwIfConflictOrError(res, `Error HTTP ${res.status} al actualizar estado del rack.`);
 }
 
 export async function postCreateRackApi(input: {
@@ -292,8 +349,7 @@ export async function postCreateRackApi(input: {
     headers: buildHeaders(true),
     body: JSON.stringify(input),
   });
-  if (res.status === 401) throw new ApiUnauthorizedError();
-  if (!res.ok) throw new Error(await parseErrorMessage(res, "No se pudo crear el rack."));
+  await throwIfConflictOrError(res, "No se pudo crear el rack.");
 }
 
 export async function patchUpdateRackApi(
@@ -303,14 +359,14 @@ export async function patchUpdateRackApi(
     nombre?: string;
     capacidad_maxima?: number;
     activo?: boolean;
+    expected_version?: number;
   }
 ): Promise<void> {
   if (!API_BASE_URL) return;
   const res = await fetch(`${API_BASE_URL}/api/v1/racks/${rackId}`, {
     method: "PATCH",
-    headers: buildHeaders(true),
+    headers: buildHeaders(true, input.expected_version),
     body: JSON.stringify(input),
   });
-  if (res.status === 401) throw new ApiUnauthorizedError();
-  if (!res.ok) throw new Error(await parseErrorMessage(res, "No se pudo actualizar el rack."));
+  await throwIfConflictOrError(res, "No se pudo actualizar el rack.");
 }

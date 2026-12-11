@@ -388,6 +388,12 @@ export function RacksAdminPanel({
                               <span className="text-xs font-mono font-bold px-2 py-0.5 rounded bg-slate-200 text-slate-800">
                                 {rack.id}
                               </span>
+                              <span
+                                className="text-xs font-mono font-extrabold px-2 py-0.5 rounded bg-blue-50 border border-blue-300 text-[#0052CC]"
+                                title="Versión de concurrencia optimista (OCC)"
+                              >
+                                v{rack.version ?? 1}
+                              </span>
                               {isActive ? (
                                 <span
                                   className={`text-xs font-black px-2 py-0.5 rounded border ${

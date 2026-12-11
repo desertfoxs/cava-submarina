@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createSeedState, OPERARIO_ACTUAL } from "@/data/seedData";
 import {
+  ApiOptimisticConflictError,
   ApiUnauthorizedError,
   isRemoteApiConfigured,
   patchRackEstadoApi,
@@ -472,11 +473,15 @@ export function useImmersionStore(options?: {
           return;
         }
 
+        const expectedRackVer = assignedRack?.version ?? 1;
         setState((prev) => {
           const nextRegistros = prev.registrosInmersion.filter(
             (r) => !(r.unidad_id === unidad.id && r.fecha_extraccion_real === null)
           );
-          const draft = { ...prev, registrosInmersion: nextRegistros };
+          const bumpedRacks = prev.racks.map((r) =>
+            r.id === existingReg.rack_id ? { ...r, version: (r.version ?? 1) + 1 } : r
+          );
+          const draft = { ...prev, racks: bumpedRacks, registrosInmersion: nextRegistros };
           const { syncQueue, lastSyncAt } = appendSyncOp(
             prev,
             "DESASIGNAR_UNIDAD",
@@ -484,7 +489,11 @@ export function useImmersionStore(options?: {
             `${unidad.codigo_qr} retirada de ${assignedRack?.codigo_rack ?? "rack"}`,
             nowStr,
             operarioActual,
-            { rack_id: existingReg.rack_id, unidad_id: unidad.id }
+            {
+              rack_id: existingReg.rack_id,
+              unidad_id: unidad.id,
+              expected_rack_version: expectedRackVer,
+            }
           );
           return {
             ...draft,
@@ -533,9 +542,14 @@ export function useImmersionStore(options?: {
         operario_id: operarioActual,
       };
 
+      const expectedRackVer = targetRack.version ?? 1;
       setState((prev) => {
+        const bumpedRacks = prev.racks.map((r) =>
+          r.id === targetRack.id ? { ...r, version: (r.version ?? 1) + 1 } : r
+        );
         const draft = {
           ...prev,
+          racks: bumpedRacks,
           registrosInmersion: [...prev.registrosInmersion, newReg],
         };
         const { syncQueue, lastSyncAt } = appendSyncOp(
@@ -545,7 +559,12 @@ export function useImmersionStore(options?: {
           `${unidad.codigo_qr} (${unidad.cantidad_botellas} bot.) → ${targetRack.codigo_rack}`,
           nowStr,
           operarioActual,
-          { rack_id: targetRack.id, unidad_id: unidad.id, meses_crianza: 6 }
+          {
+            rack_id: targetRack.id,
+            unidad_id: unidad.id,
+            meses_crianza: 6,
+            expected_rack_version: expectedRackVer,
+          }
         );
         return {
           ...draft,
@@ -632,6 +651,7 @@ export function useImmersionStore(options?: {
       const nowStr = formatDateTime(now);
       const estExtraction = addMonthsFormatted(now, months);
 
+      const expectedRackVer = rack.version ?? 1;
       setState((prev) => {
         const affectedUnitIds = new Set(
           prev.registrosInmersion
@@ -639,10 +659,14 @@ export function useImmersionStore(options?: {
             .map((r) => r.unidad_id)
         );
         const nextRacks = prev.racks.map((r) =>
-          r.id === rackId ? { ...r, estado: "SUMERGIDO" as const } : r
+          r.id === rackId
+            ? { ...r, estado: "SUMERGIDO" as const, version: (r.version ?? 1) + 1 }
+            : r
         );
         const nextUnidades = prev.unidades.map((u) =>
-          affectedUnitIds.has(u.id) ? { ...u, estado: "SUMERGIDO" as const } : u
+          affectedUnitIds.has(u.id)
+            ? { ...u, estado: "SUMERGIDO" as const, version: (u.version ?? 1) + 1 }
+            : u
         );
         const nextRegistros = prev.registrosInmersion.map((reg) =>
           reg.rack_id === rackId && reg.fecha_extraccion_real === null
@@ -655,7 +679,7 @@ export function useImmersionStore(options?: {
             : reg
         );
         const nextAvail = nextRacks.find(
-          (r) => r.estado === "DISPONIBLE" || r.estado === "LLENO"
+          (r) => r.activo !== false && (r.estado === "DISPONIBLE" || r.estado === "LLENO")
         );
         const { syncQueue, lastSyncAt } = appendSyncOp(
           prev,
@@ -664,7 +688,7 @@ export function useImmersionStore(options?: {
           `${rack.codigo_rack} SELLADO → SUMERGIDO (${metrics.loadedItems.length} unid. / ${metrics.ocupado} bot.)`,
           nowStr,
           operarioActual,
-          { rack_id: rack.id, meses_crianza: months }
+          { rack_id: rack.id, meses_crianza: months, expected_rack_version: expectedRackVer }
         );
 
         return {
@@ -726,6 +750,7 @@ export function useImmersionStore(options?: {
       const shouldRelinkToRack =
         estadoDestinoRack === "DISPONIBLE" && revisionUnitIds.length > 0;
 
+      const expectedRackVer = rack.version ?? 1;
       setState((prev) => {
         const closedRegistros = prev.registrosInmersion.map((reg) =>
           reg.rack_id === rackId && reg.fecha_extraccion_real === null
@@ -750,10 +775,12 @@ export function useImmersionStore(options?: {
         const nextUnidades = prev.unidades.map((u) => {
           if (!unitIdsInRack.has(u.id)) return u;
           const finalEstado = outcomeMap.get(u.id)?.estado_final ?? defaultEstado;
-          return { ...u, estado: finalEstado };
+          return { ...u, estado: finalEstado, version: (u.version ?? 1) + 1 };
         });
         const baseRacks = prev.racks.map((r) =>
-          r.id === rackId ? { ...r, estado: estadoDestinoRack } : r
+          r.id === rackId
+            ? { ...r, estado: estadoDestinoRack, version: (r.version ?? 1) + 1 }
+            : r
         );
         const draft: PersistedImmersionState = {
           ...prev,
@@ -808,9 +835,12 @@ export function useImmersionStore(options?: {
           operarioActual,
           tipoExtraccion,
           estadoDestinoRack,
-          resultados
-        ).catch(() => {
-          // Respaldado localmente en IndexedDB
+          resultados,
+          expectedRackVer
+        ).catch((err) => {
+          if (err instanceof ApiOptimisticConflictError) {
+            showToast("warning", err.message);
+          }
         });
       }
 
@@ -848,6 +878,7 @@ export function useImmersionStore(options?: {
       if (!unidad || unidad.estado !== "EXTRAIDO") return;
       const nowStr = formatDateTime(new Date());
 
+      const expectedUnitVer = unidad.version ?? 1;
       setState((prev) => {
         const { syncQueue, lastSyncAt } = appendSyncOp(
           prev,
@@ -861,7 +892,9 @@ export function useImmersionStore(options?: {
         return {
           ...prev,
           unidades: prev.unidades.map((u) =>
-            u.id === unidadId ? { ...u, estado: "LISTO_INMERSION" } : u
+            u.id === unidadId
+              ? { ...u, estado: "LISTO_INMERSION", version: (u.version ?? 1) + 1 }
+              : u
           ),
           syncQueue,
           lastSyncAt,
@@ -873,9 +906,12 @@ export function useImmersionStore(options?: {
           unidad.id,
           "LISTO_INMERSION",
           operarioActual,
-          "Rehabilitada tras revisión para nueva inmersión"
-        ).catch(() => {
-          // Respaldado localmente en IndexedDB
+          "Rehabilitada tras revisión para nueva inmersión",
+          expectedUnitVer
+        ).catch((err) => {
+          if (err instanceof ApiOptimisticConflictError) {
+            showToast("warning", err.message);
+          }
         });
       }
 
@@ -914,8 +950,11 @@ export function useImmersionStore(options?: {
           ? `${rack.codigo_rack} habilitado tras mantenimiento → DISPONIBLE`
           : `${rack.codigo_rack} enviado a EN_MANTENIMIENTO`;
 
+      const expectedRackVer = rack.version ?? 1;
       setState((prev) => {
-        const nextRacks = prev.racks.map((r) => (r.id === rackId ? { ...r, estado } : r));
+        const nextRacks = prev.racks.map((r) =>
+          r.id === rackId ? { ...r, estado, version: (r.version ?? 1) + 1 } : r
+        );
         const { syncQueue, lastSyncAt } = appendSyncOp(
           prev,
           "TRANSICION_RACK",
@@ -942,9 +981,13 @@ export function useImmersionStore(options?: {
       });
 
       if (!state.isOffline && isRemoteApiConfigured()) {
-        void patchRackEstadoApi(rackId, estado, operarioActual, detalle).catch(() => {
-          // Respaldado localmente en IndexedDB
-        });
+        void patchRackEstadoApi(rackId, estado, operarioActual, detalle, expectedRackVer).catch(
+          (err) => {
+            if (err instanceof ApiOptimisticConflictError) {
+              showToast("warning", err.message);
+            }
+          }
+        );
       }
 
       triggerFieldFeedback(estado === "DISPONIBLE" ? "assign" : "unassign", state.soundEnabled);
@@ -995,6 +1038,7 @@ export function useImmersionStore(options?: {
         estado: input.estado,
         activo: true,
         desactivado_en: null,
+        version: 1,
       };
 
       setState((prev) => {
@@ -1077,11 +1121,18 @@ export function useImmersionStore(options?: {
         return false;
       }
 
+      const expectedRackVer = rack.version ?? 1;
       const nowStr = formatDateTime(new Date());
       setState((prev) => {
         const updatedRacks = prev.racks.map((r) =>
           r.id === rackId
-            ? { ...r, codigo_rack: cleanCode, nombre: cleanName, capacidad_maxima: newCap }
+            ? {
+                ...r,
+                codigo_rack: cleanCode,
+                nombre: cleanName,
+                capacidad_maxima: newCap,
+                version: (r.version ?? 1) + 1,
+              }
             : r
         );
         const draft: PersistedImmersionState = { ...prev, racks: updatedRacks };
@@ -1092,7 +1143,7 @@ export function useImmersionStore(options?: {
           `Modificación Rack ${cleanCode} (${cleanName} · ${newCap} bot.)`,
           nowStr,
           operarioActual,
-          { rack_id: rackId }
+          { rack_id: rackId, expected_rack_version: expectedRackVer }
         );
         return {
           ...draft,
@@ -1107,8 +1158,11 @@ export function useImmersionStore(options?: {
           codigo_rack: cleanCode,
           nombre: cleanName,
           capacidad_maxima: newCap,
-        }).catch(() => {
-          // Respaldado localmente en IndexedDB
+          expected_version: expectedRackVer,
+        }).catch((err) => {
+          if (err instanceof ApiOptimisticConflictError) {
+            showToast("warning", err.message);
+          }
         });
       }
 
@@ -1139,11 +1193,17 @@ export function useImmersionStore(options?: {
         return false;
       }
 
+      const expectedRackVer = rack.version ?? 1;
       const nowStr = formatDateTime(new Date());
       setState((prev) => {
         const nextRacks = prev.racks.map((r) =>
           r.id === rackId
-            ? { ...r, activo, desactivado_en: activo ? null : nowStr }
+            ? {
+                ...r,
+                activo,
+                desactivado_en: activo ? null : nowStr,
+                version: (r.version ?? 1) + 1,
+              }
             : r
         );
         const nextActiveRackId =
@@ -1177,9 +1237,13 @@ export function useImmersionStore(options?: {
       });
 
       if (!state.isOffline && isRemoteApiConfigured()) {
-        void patchUpdateRackApi(rackId, { activo }).catch(() => {
-          // Respaldado localmente en IndexedDB
-        });
+        void patchUpdateRackApi(rackId, { activo, expected_version: expectedRackVer }).catch(
+          (err) => {
+            if (err instanceof ApiOptimisticConflictError) {
+              showToast("warning", err.message);
+            }
+          }
+        );
       }
 
       triggerFieldFeedback(activo ? "assign" : "unassign", state.soundEnabled);
@@ -1222,8 +1286,11 @@ export function useImmersionStore(options?: {
 
     setIsSyncing(true);
     try {
+      let conflicts = 0;
       if (isRemoteApiConfigured()) {
-        await syncPendingOperationsWithApi(pendingOps, operarioActual);
+        const resp = await syncPendingOperationsWithApi(pendingOps, operarioActual);
+        conflicts =
+          resp?.results.filter((r) => r.resultado === "CONFLICT_RESOLVED").length ?? 0;
       } else {
         await new Promise((resolve) => setTimeout(resolve, 600));
       }
@@ -1233,12 +1300,14 @@ export function useImmersionStore(options?: {
         syncQueue: prev.syncQueue.map((op) => ({ ...op, estado_sync: "SINCRONIZADO" })),
         lastSyncAt: nowStr,
       }));
-      triggerFieldFeedback("seal", state.soundEnabled);
+      triggerFieldFeedback(conflicts > 0 ? "error" : "seal", state.soundEnabled);
       showToast(
-        "success",
-        `${pendingOps.length} cambios sincronizados ${
-          isRemoteApiConfigured() ? "con API PostgreSQL" : "en modo local"
-        } (${nowStr}).`
+        conflicts > 0 ? "warning" : "success",
+        conflicts > 0
+          ? `Sincronizado con ${conflicts} conflicto(s) optimista(s) resuelto(s) en servidor (${nowStr}).`
+          : `${pendingOps.length} cambios sincronizados ${
+              isRemoteApiConfigured() ? "con API PostgreSQL" : "en modo local"
+            } (${nowStr}).`
       );
     } catch (err) {
       triggerFieldFeedback("error", state.soundEnabled);

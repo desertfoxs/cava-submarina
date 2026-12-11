@@ -33,6 +33,15 @@ export class AssignUnidadDto {
   @Min(1)
   @Max(60)
   meses_crianza?: number;
+
+  @ApiPropertyOptional({
+    example: 1,
+    description: "Versión esperada del rack para control de concurrencia optimista (OCC)",
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expected_version?: number;
 }
 
 export class SealRackDto {
@@ -51,6 +60,15 @@ export class SealRackDto {
   @IsOptional()
   @IsISO8601()
   fecha_inmersion?: string;
+
+  @ApiPropertyOptional({
+    example: 2,
+    description: "Versión esperada del rack para control de concurrencia optimista (OCC)",
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expected_version?: number;
 }
 
 export class UpdateRackEstadoDto {
@@ -67,6 +85,15 @@ export class UpdateRackEstadoDto {
   @IsOptional()
   @IsString()
   detalle?: string;
+
+  @ApiPropertyOptional({
+    example: 2,
+    description: "Versión esperada del rack para control de concurrencia optimista (OCC)",
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expected_version?: number;
 }
 
 export class CreateRackDto {
@@ -116,4 +143,13 @@ export class UpdateRackDto {
   @IsOptional()
   @IsBoolean()
   activo?: boolean;
+
+  @ApiPropertyOptional({
+    example: 2,
+    description: "Versión esperada del rack para control de concurrencia optimista (OCC)",
+  })
+  @IsOptional()
+  @IsInt()
+  @Min(1)
+  expected_version?: number;
 }

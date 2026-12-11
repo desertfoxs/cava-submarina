@@ -5,12 +5,21 @@ import { DatabaseModule } from "./database/database.module";
 import { AuthController } from "./modules/auth/auth.controller";
 import { Public } from "./modules/auth/auth.decorators";
 import { JwtAuthGuard, RolesGuard } from "./modules/auth/auth.guards";
-import { LocalJwtVerifier, TOKEN_VERIFIER_TOKEN } from "./modules/auth/token-verifier";
+import { AuthService } from "./modules/auth/auth.service";
+import {
+  LocalJwtVerifier,
+  TOKEN_VERIFIER_TOKEN,
+} from "./modules/auth/token-verifier";
 import { CavaController } from "./modules/cava/cava.controller";
+import { CavaService } from "./modules/cava/cava.service";
 import { InmersionController } from "./modules/inmersion/inmersion.controller";
+import { InmersionService } from "./modules/inmersion/inmersion.service";
 import { RecepcionController } from "./modules/recepcion/recepcion.controller";
+import { RecepcionService } from "./modules/recepcion/recepcion.service";
 import { SyncAndAuditController } from "./modules/sync/sync-audit.controller";
+import { SyncAuditService } from "./modules/sync/sync-audit.service";
 import { UsersController } from "./modules/users/users.controller";
+import { UsersService } from "./modules/users/users.service";
 
 @ApiTags("Sistema")
 @Controller("api/v1")
@@ -41,6 +50,12 @@ class HealthController {
     SyncAndAuditController,
   ],
   providers: [
+    AuthService,
+    UsersService,
+    RecepcionService,
+    InmersionService,
+    CavaService,
+    SyncAuditService,
     {
       provide: TOKEN_VERIFIER_TOKEN,
       useFactory: () => new LocalJwtVerifier(),

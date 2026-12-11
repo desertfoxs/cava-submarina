@@ -509,4 +509,96 @@ describe("Cava Submarina API (SDD v1.1) — End-to-End Integration Suite", () =>
       .expect(200);
     assert.equal(reactivated.body.activo, true);
   });
+
+  it("Concurrencia Optimista (OCC): versionado, 409 OPTIMISTIC_LOCK_CONFLICT con versión obsoleta, If-Match y sync offline", async () => {
+    // 1. Crear rack de prueba -> arranca en version = 1
+    const created = await request(app.getHttpServer())
+      .post("/api/v1/racks")
+      .set("Authorization", `Bearer ${adminToken}`)
+      .send({
+        codigo_rack: "RACK-OCC-01",
+        nombre: "Jaula OCC — Concurrencia",
+        capacidad_maxima: 36,
+      })
+      .expect(201);
+    const rackId = created.body.id as string;
+    assert.equal(created.body.version, 1);
+
+    // 2. Operario A asigna UNI-05 con expected_version = 1 -> OK, sube a version = 2
+    const assignOk = await request(app.getHttpServer())
+      .post(`/api/v1/racks/${rackId}/asignar`)
+      .set("Authorization", `Bearer ${operarioToken}`)
+      .send({ unidad_id: "UNI-05", expected_version: 1 })
+      .expect(201);
+    assert.equal(assignOk.body.rack.version, 2);
+
+    // 3. Operario B intenta asignar UNI-07 con versión obsoleta (1) -> 409 OPTIMISTIC_LOCK_CONFLICT
+    const conflictAssign = await request(app.getHttpServer())
+      .post(`/api/v1/racks/${rackId}/asignar`)
+      .set("Authorization", `Bearer ${operarioToken}`)
+      .send({ unidad_id: "UNI-07", expected_version: 1 })
+      .expect(409);
+    assert.equal(conflictAssign.body.code, "OPTIMISTIC_LOCK_CONFLICT");
+    assert.equal(conflictAssign.body.expected_version, 1);
+    assert.equal(conflictAssign.body.current_version, 2);
+
+    // 4. ADMIN prueba header HTTP If-Match obsoleto ("1") -> 409; luego If-Match válido ("2") -> 200 (version = 3)
+    await request(app.getHttpServer())
+      .patch(`/api/v1/racks/${rackId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .set("If-Match", '"1"')
+      .send({ nombre: "Nombre obsoleto" })
+      .expect(409);
+
+    const patchWithIfMatch = await request(app.getHttpServer())
+      .patch(`/api/v1/racks/${rackId}`)
+      .set("Authorization", `Bearer ${adminToken}`)
+      .set("If-Match", 'W/"2"')
+      .send({ nombre: "Jaula OCC — Actualizada" })
+      .expect(200);
+    assert.equal(patchWithIfMatch.body.version, 3);
+
+    // 5. Conflicto optimista en UnidadStock (PATCH /unidades/:id/estado)
+    const unidadesRes = await request(app.getHttpServer())
+      .get("/api/v1/unidades?codigo_qr=QR-ZUC-22-B01-008")
+      .set("Authorization", `Bearer ${operarioToken}`)
+      .expect(200);
+    const uni8 = unidadesRes.body[0];
+    assert.equal(uni8.version, 1);
+
+    await request(app.getHttpServer())
+      .patch(`/api/v1/unidades/${uni8.id}/estado`)
+      .set("Authorization", `Bearer ${operarioToken}`)
+      .send({ estado: "EN_DEPOSITO", expected_version: 99 })
+      .expect(409);
+
+    const uniUpd = await request(app.getHttpServer())
+      .patch(`/api/v1/unidades/${uni8.id}/estado`)
+      .set("Authorization", `Bearer ${operarioToken}`)
+      .send({ estado: "EN_DEPOSITO", expected_version: 1 })
+      .expect(200);
+    assert.equal(uniUpd.body.version, 2);
+
+    // 6. Conflicto optimista en POST /api/v1/sync/batch con expected_rack_version obsoleta -> CONFLICT_RESOLVED
+    const syncRes = await request(app.getHttpServer())
+      .post("/api/v1/sync/batch")
+      .set("Authorization", `Bearer ${operarioToken}`)
+      .send({
+        operaciones: [
+          {
+            client_op_id: "OFFLINE-OCC-STALE-01",
+            tipo: "SELLAR_INMERSION",
+            client_timestamp: "2026-12-11T10:00:00.000Z",
+            payload: {
+              rack_id: rackId,
+              meses_crianza: 6,
+              expected_rack_version: 1,
+            },
+          },
+        ],
+      })
+      .expect(201);
+    assert.equal(syncRes.body.results[0].resultado, "CONFLICT_RESOLVED");
+    assert.match(syncRes.body.results[0].detalle, /concurrencia optimista/i);
+  });
 });

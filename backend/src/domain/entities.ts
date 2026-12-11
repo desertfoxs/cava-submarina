@@ -51,6 +51,8 @@ export interface UnidadStock {
   tipo: TipoUnidadStock;
   cantidad_botellas: number;
   estado: EstadoUnidadStock;
+  /** Versión para control de concurrencia optimista (OCC) */
+  version?: number;
 }
 
 export interface RackSubmarino {
@@ -61,6 +63,8 @@ export interface RackSubmarino {
   estado: EstadoRackSubmarino;
   activo?: boolean;
   desactivado_en?: string | null;
+  /** Versión para control de concurrencia optimista (OCC) */
+  version?: number;
 }
 
 export interface RegistroInmersion {
@@ -129,6 +133,7 @@ export interface SyncOperacionInput {
     unidad_id?: string;
     rack_id: string;
     meses_crianza?: number;
+    expected_rack_version?: number;
   };
 }
 

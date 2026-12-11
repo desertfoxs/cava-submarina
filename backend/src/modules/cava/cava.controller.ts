@@ -1,82 +1,25 @@
-import { Type } from "class-transformer";
-import {
-  Body,
-  Controller,
-  Get,
-  Inject,
-  Param,
-  Post,
-} from "@nestjs/common";
-import { ApiBearerAuth, ApiOperation, ApiProperty, ApiPropertyOptional, ApiTags } from "@nestjs/swagger";
-import {
-  IsArray,
-  IsEnum,
-  IsNotEmpty,
-  IsOptional,
-  IsString,
-  ValidateNested,
-} from "class-validator";
-import {
-  CavaRepository,
-  REPOSITORY_TOKEN,
-} from "../../database/repository.interface";
+import { Body, Controller, Get, Headers, Param, Post } from "@nestjs/common";
+import { ApiBearerAuth, ApiOperation, ApiTags } from "@nestjs/swagger";
 import type { AuthenticatedUser } from "../../domain/entities";
+import { parseIfMatchVersion } from "../../domain/optimistic-lock.exception";
 import { CurrentUser, Roles } from "../auth/auth.decorators";
-
-class ExtractionUnitOutcomeDto {
-  @ApiProperty({ example: "UNI-21" })
-  @IsString()
-  @IsNotEmpty()
-  unidad_id!: string;
-
-  @ApiProperty({ enum: ["EXTRAIDO", "LISTO_INMERSION", "MERMA"] })
-  @IsEnum(["EXTRAIDO", "LISTO_INMERSION", "MERMA"])
-  estado_final!: "EXTRAIDO" | "LISTO_INMERSION" | "MERMA";
-
-  @ApiPropertyOptional({ example: "Filtración detectada en corcho" })
-  @IsOptional()
-  @IsString()
-  observacion?: string;
-}
-
-export class ExtractRackDto {
-  @ApiPropertyOptional({ example: "OP-MUE-04 (M. Salgado)", description: "Se sobrescribe en servidor con el usuario autenticado" })
-  @IsOptional()
-  @IsString()
-  operario_id?: string;
-
-  @ApiPropertyOptional({ enum: ["DEFINITIVA", "REVISION"], default: "DEFINITIVA" })
-  @IsOptional()
-  @IsEnum(["DEFINITIVA", "REVISION"])
-  tipo_extraccion?: "DEFINITIVA" | "REVISION";
-
-  @ApiPropertyOptional({ enum: ["DISPONIBLE", "EN_MANTENIMIENTO"], default: "DISPONIBLE" })
-  @IsOptional()
-  @IsEnum(["DISPONIBLE", "EN_MANTENIMIENTO"])
-  estado_destino_rack?: "DISPONIBLE" | "EN_MANTENIMIENTO";
-
-  @ApiProperty({ type: [ExtractionUnitOutcomeDto] })
-  @IsArray()
-  @ValidateNested({ each: true })
-  @Type(() => ExtractionUnitOutcomeDto)
-  resultados_unidades!: ExtractionUnitOutcomeDto[];
-}
+import { ExtractRackDto } from "./cava.dto";
+import { CavaService } from "./cava.service";
 
 @ApiTags("4.3 Monitor de Cava Submarina y Extracción")
 @ApiBearerAuth()
 @Controller("api/v1/cava")
 export class CavaController {
-  constructor(
-    @Inject(REPOSITORY_TOKEN) private readonly repo: CavaRepository
-  ) {}
+  constructor(private readonly cavaService: CavaService) {}
 
   @Get("monitor")
   @Roles("ADMIN", "OPERARIO", "LECTURA")
   @ApiOperation({
-    summary: "Tablero de racks SUMERGIDO con días bajo agua y alertas de extracción",
+    summary:
+      "Tablero de racks SUMERGIDO con días bajo agua y alertas de extracción",
   })
   getMonitor() {
-    return this.repo.getCavaMonitor();
+    return this.cavaService.getCavaMonitor();
   }
 
   @Post("racks/:rackId/extraer")
@@ -88,13 +31,15 @@ export class CavaController {
   extractRack(
     @Param("rackId") rackId: string,
     @Body() dto: ExtractRackDto,
-    @CurrentUser() user: AuthenticatedUser
+    @CurrentUser() user: AuthenticatedUser,
+    @Headers("if-match") ifMatch?: string
   ) {
-    return this.repo.extractRack({
+    return this.cavaService.extractRack({
       rack_id: rackId,
       operario_id: user.etiqueta_auditoria,
       tipo_extraccion: dto.tipo_extraccion,
       estado_destino_rack: dto.estado_destino_rack,
+      expected_version: dto.expected_version ?? parseIfMatchVersion(ifMatch),
       resultados_unidades: dto.resultados_unidades,
     });
   }

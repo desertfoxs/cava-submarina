@@ -2,15 +2,12 @@ import type {
   AuditoriaTransicion,
   Bodega,
   CatalogoVino,
-  CavaMonitorItem,
   EstadoRackSubmarino,
   EstadoUnidadStock,
   LoteIngreso,
-  RackConCapacidad,
   RackSubmarino,
   RegistroInmersion,
   RolUsuarioSistema,
-  SistemaSnapshot,
   SyncOperacionInput,
   SyncOperacionResult,
   TipoUnidadStock,
@@ -21,33 +18,6 @@ import type {
 
 export const REPOSITORY_TOKEN = Symbol("CAVA_REPOSITORY");
 
-export interface CreateBodegaInput {
-  nombre: string;
-  region: string;
-  contacto: string;
-}
-
-export interface CreateCatalogoVinoInput {
-  bodega_id: string;
-  etiqueta: string;
-  varietal: string;
-  añada: number;
-  volumen_ml: number;
-}
-
-export interface CreateLoteConUnidadesInput {
-  vino_id: string;
-  remito: string;
-  observaciones?: string;
-  operario_id: string;
-  marcar_listo_inmersion?: boolean;
-  unidades: Array<{
-    tipo: TipoUnidadStock;
-    cantidad_botellas: number;
-    cantidad_unidades: number;
-  }>;
-}
-
 export interface UnidadFilters {
   bodega_id?: string;
   tipo?: TipoUnidadStock;
@@ -55,134 +25,100 @@ export interface UnidadFilters {
   codigo_qr?: string;
 }
 
-export interface AssignUnidadInput {
-  rack_id: string;
-  unidad_id: string;
-  operario_id: string;
-  fecha_inmersion?: string;
-  meses_crianza?: number;
+export interface RackLoadedUnitRow {
+  unidad: UnidadStock;
+  registro: RegistroInmersion;
+  vino: CatalogoVino | null;
 }
 
-export interface SealRackInput {
-  rack_id: string;
-  operario_id: string;
-  meses_crianza: number;
-  fecha_inmersion?: string;
+export interface RackUpdatePatch {
+  codigo_rack?: string;
+  nombre?: string;
+  capacidad_maxima?: number;
+  estado?: EstadoRackSubmarino;
+  activo?: boolean;
+  desactivado_en?: string | null;
 }
 
-export interface ExtractRackInput {
-  rack_id: string;
-  operario_id: string;
-  tipo_extraccion?: "DEFINITIVA" | "REVISION";
-  estado_destino_rack?: Extract<EstadoRackSubmarino, "DISPONIBLE" | "EN_MANTENIMIENTO">;
-  resultados_unidades: Array<{
-    unidad_id: string;
-    estado_final: Extract<EstadoUnidadStock, "EXTRAIDO" | "LISTO_INMERSION" | "MERMA">;
-    observacion?: string;
-  }>;
-}
-
-export interface CreateUserInput {
-  username: string;
-  codigo_operario: string;
-  nombre_completo: string;
-  rol: RolUsuarioSistema;
-  password_hash: string;
-  external_subject_id?: string | null;
-}
-
-export interface UpdateUserInput {
+export interface UpdateUserPatch {
   nombre_completo?: string;
   rol?: RolUsuarioSistema;
   activo?: boolean;
+  desactivado_en?: string | null;
   password_hash?: string;
   debe_cambiar_password?: boolean;
   external_subject_id?: string | null;
 }
 
-export interface CreateRackInput {
-  codigo_rack: string;
-  nombre: string;
-  capacidad_maxima: number;
-  estado?: Extract<EstadoRackSubmarino, "DISPONIBLE" | "EN_MANTENIMIENTO">;
+export interface AuditEntryInput {
+  entidad: string;
+  entidad_id: string;
+  estado_anterior: string | null;
+  estado_nuevo: string;
+  operario_id: string;
+  detalle: string;
 }
 
-export interface UpdateRackInput {
-  codigo_rack?: string;
-  nombre?: string;
-  capacidad_maxima?: number;
-  activo?: boolean;
-}
-
-export interface CavaRepository {
-  // Módulo 4.1: Recepción y Catalogación
+/**
+ * Puerto de persistencia atómica ejecutable dentro o fuera de una transacción (Unit of Work).
+ * No contiene lógica de negocio; las reglas viven en la capa de Services.
+ */
+export interface CavaTxStore {
+  // Bodega / CatalogoVino / LoteIngreso
   listBodegas(): Promise<Bodega[]>;
-  createBodega(input: CreateBodegaInput): Promise<Bodega>;
+  findBodegaById(id: string): Promise<Bodega | null>;
+  findBodegaByNombre(nombre: string): Promise<Bodega | null>;
+  insertBodega(bodega: Bodega): Promise<Bodega>;
 
   listCatalogoVinos(bodegaId?: string): Promise<CatalogoVino[]>;
-  createCatalogoVino(input: CreateCatalogoVinoInput): Promise<CatalogoVino>;
+  findCatalogoVinoById(id: string): Promise<CatalogoVino | null>;
+  insertCatalogoVino(vino: CatalogoVino): Promise<CatalogoVino>;
 
   listLotes(): Promise<LoteIngreso[]>;
-  createLoteConUnidades(
-    input: CreateLoteConUnidadesInput
-  ): Promise<{ lote: LoteIngreso; unidades: UnidadStock[] }>;
+  insertLote(lote: LoteIngreso): Promise<LoteIngreso>;
 
+  // UnidadStock (concurrencia optimista por version)
   listUnidades(filters?: UnidadFilters): Promise<UnidadStock[]>;
-  transitionUnidadEstado(
-    unidadId: string,
+  findUnidadById(id: string): Promise<UnidadStock | null>;
+  insertUnidades(unidades: UnidadStock[]): Promise<UnidadStock[]>;
+  updateUnidadEstadoCAS(
+    id: string,
     nuevoEstado: EstadoUnidadStock,
-    operarioId: string,
-    detalle?: string
-  ): Promise<UnidadStock>;
+    expectedVersion: number
+  ): Promise<UnidadStock | null>;
+  bulkUpdateUnidadesEstado(unitIds: string[], nuevoEstado: EstadoUnidadStock): Promise<void>;
 
-  // Módulo 4.2: Checklist Visual de Inmersión & Mapa de Racks + ABM Racks (ADMIN)
-  listRacksConCapacidad(includeInactive?: boolean): Promise<RackConCapacidad[]>;
-  getRackConCapacidad(rackId: string): Promise<RackConCapacidad>;
-  createRack(input: CreateRackInput, actorOperarioId: string): Promise<RackConCapacidad>;
-  updateRack(
+  // RackSubmarino (concurrencia optimista por version + carga batch sin N+1)
+  listRacks(includeInactive?: boolean): Promise<RackSubmarino[]>;
+  findRackById(id: string): Promise<RackSubmarino | null>;
+  findRackByCodigo(codigoRack: string): Promise<RackSubmarino | null>;
+  insertRack(rack: RackSubmarino): Promise<RackSubmarino>;
+  updateRackCAS(
+    id: string,
+    expectedVersion: number,
+    patch: RackUpdatePatch
+  ): Promise<RackSubmarino | null>;
+  syncRackStatusSilent(id: string, estado: EstadoRackSubmarino): Promise<void>;
+
+  // RegistroInmersion (inmutable, cero DELETE físico)
+  listActiveLoadedItemsByRackIds(rackIds: string[]): Promise<Map<string, RackLoadedUnitRow[]>>;
+  findActiveRegistroByUnidadId(unidadId: string): Promise<RegistroInmersion | null>;
+  listActiveRegistrosByRackId(rackId: string): Promise<RegistroInmersion[]>;
+  listRegistrosNoAnulados(): Promise<RegistroInmersion[]>;
+  insertRegistroInmersion(registro: RegistroInmersion): Promise<RegistroInmersion>;
+  annulActiveRegistro(rackId: string, unidadId: string): Promise<RegistroInmersion | null>;
+  updateActiveRegistrosForSeal(
     rackId: string,
-    input: UpdateRackInput,
-    actorOperarioId: string
-  ): Promise<RackConCapacidad>;
-  assignUnidadToRack(input: AssignUnidadInput): Promise<{
-    registro: RegistroInmersion;
-    rack: RackConCapacidad;
-  }>;
-  unassignUnidadFromRack(
-    rackId: string,
-    unidadId: string,
+    fechaInmersion: string,
+    fechaExtraccionEstimada: string,
     operarioId: string
-  ): Promise<{ rack: RackConCapacidad }>;
-  sealRack(input: SealRackInput): Promise<{
-    rack: RackConCapacidad;
-    unidades_selladas: number;
-    fecha_fondeo: string;
-  }>;
-  updateRackEstado(
-    rackId: string,
-    estado: Extract<EstadoRackSubmarino, "DISPONIBLE" | "EN_MANTENIMIENTO">,
-    operarioId: string,
-    detalle?: string
-  ): Promise<RackConCapacidad>;
+  ): Promise<void>;
+  closeActiveRegistrosExtraction(rackId: string, fechaExtraccionReal: string): Promise<void>;
 
-  // Módulo 4.3: Monitor de Cava Submarina & Extracción
-  getCavaMonitor(): Promise<CavaMonitorItem[]>;
-  extractRack(input: ExtractRackInput): Promise<{
-    rack: RackSubmarino;
-    extraidas: number;
-    en_revision: number;
-    mermas: number;
-    revinculadas: number;
-    fecha_extraccion_real: string;
-  }>;
-
-  // Offline-First Batch Sync (SDD Sección 5)
-  processSyncBatch(ops: SyncOperacionInput[]): Promise<{
-    results: SyncOperacionResult[];
-    snapshot: SistemaSnapshot;
-  }>;
-
-  // Auditoría y Snapshot
+  // Idempotencia Sync & Auditoría
+  findProcessedSyncOp(clientOpId: string): Promise<SyncOperacionResult | null>;
+  saveProcessedSyncOp(op: SyncOperacionInput, result: SyncOperacionResult): Promise<void>;
+  appendAudit(entry: AuditEntryInput): Promise<void>;
   getAuditoria(
     limit?: number,
     operarioId?: string
@@ -190,17 +126,19 @@ export interface CavaRepository {
     transiciones: AuditoriaTransicion[];
     registros: RegistroInmersion[];
   }>;
-  getSnapshot(): Promise<SistemaSnapshot>;
 
-  // Seguridad e Identidad (tabla técnica usuario_sistema)
+  // Seguridad e Identidad (usuario_sistema)
   listUsers(): Promise<UsuarioSistemaPublico[]>;
   findUserById(id: string): Promise<UsuarioSistemaPublico | null>;
   findUserByUsername(username: string): Promise<UsuarioSistemaRecord | null>;
-  createUser(input: CreateUserInput, actorOperarioId: string): Promise<UsuarioSistemaPublico>;
-  updateUser(
-    userId: string,
-    input: UpdateUserInput,
-    actorOperarioId: string
-  ): Promise<UsuarioSistemaPublico>;
+  insertUser(user: UsuarioSistemaRecord): Promise<UsuarioSistemaPublico>;
+  updateUserFields(userId: string, patch: UpdateUserPatch): Promise<UsuarioSistemaPublico>;
   recordUserLogin(userId: string): Promise<UsuarioSistemaPublico>;
+}
+
+/**
+ * Puerto principal del repositorio: extiende las operaciones de persistencia con UnitOfWork transaccional.
+ */
+export interface CavaRepository extends CavaTxStore {
+  runInTransaction<T>(operarioId: string, work: (tx: CavaTxStore) => Promise<T>): Promise<T>;
 }
